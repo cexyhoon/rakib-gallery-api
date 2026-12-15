@@ -32,14 +32,7 @@ SYNC_INTERVAL = int(
     os.environ.get("RAKIB_GALLERY_INTERVAL", "60")
 )
 
-MAX_FILE_SIZE = 500 * 1024 * 1024
-
-SKIP_DIRS = {
-    ".thumbnails",
-    ".cache",
-    "Android/data",
-    "Android/obb",
-}
+SKIP_DIRS = {"data", "obb"}
 
 
 # ============================================================
@@ -75,14 +68,17 @@ def normalize_path(path):
     return str(path).replace("\\", "/").lstrip("/")
 
 
-def should_skip(path):
-    text = str(path).replace("\\", "/")
-
-    for skip in SKIP_DIRS:
-        if skip in text:
-            return True
-
-    return False
+def should_skip(relative_path):
+    """
+    Android restricts these two shared-storage subfolders on modern versions.
+    Everything else under shared internal storage is included.
+    """
+    parts = Path(relative_path).parts
+    return (
+        len(parts) >= 2
+        and parts[0].lower() == "android"
+        and parts[1].lower() in SKIP_DIRS
+    )
 
 
 # ============================================================
@@ -145,191 +141,60 @@ def pair(code):
 
 
 # ============================================================
-# SCAN FILES
+# SCAN ALL SHARED INTERNAL STORAGE
 # ============================================================
 
-# Only these Android storage folders are synced.
-ALLOWED_ROOTS = {
-    "DCIM",
-    "Pictures",
-    "Movies",
-    "Videos",
-    "Music",
-    "Download",
-    "Documents",
-}
-
-# Media/document extensions allowed inside those folders.
-ALLOWED_EXTENSIONS = {
-    # Images
-    ".jpg", ".jpeg", ".png", ".webp",
-    ".gif", ".bmp", ".heic", ".heif",
-    ".avif", ".tif", ".tiff",
-
-    # Videos
-    ".mp4", ".mkv", ".webm", ".mov",
-    ".avi", ".m4v", ".3gp", ".ts",
-
-    # Audio
-    ".mp3", ".m4a", ".aac", ".wav",
-    ".flac", ".ogg", ".opus",
-
-    # Documents
-    ".pdf", ".txt", ".doc", ".docx",
-    ".xls", ".xlsx", ".ppt", ".pptx",
-
-    # Common archives occasionally kept in Download
-    ".zip", ".rar", ".7z",
-}
-
-
-def is_allowed_file(path):
-    """
-    Allow only useful gallery/media/document files.
-    APKs, databases, logs, cache files, etc. are ignored.
-    """
-
-    name = path.name.lower()
-    suffix = path.suffix.lower()
-
-    # Hidden/system files
-    if name.startswith("."):
-        return False
-
-    # Explicit unwanted files
-    blocked_extensions = {
-        ".apk",
-        ".apks",
-        ".xapk",
-        ".aab",
-        ".exe",
-        ".msi",
-        ".bat",
-        ".sh",
-        ".db",
-        ".sqlite",
-        ".sqlite3",
-        ".log",
-        ".tmp",
-        ".cache",
-        ".bak",
-        ".bin",
-        ".nomedia",
-    }
-
-    if suffix in blocked_extensions:
-        return False
-
-    return suffix in ALLOWED_EXTENSIONS
-
-
 def scan_files():
+    """
+    Recursively scan all accessible files under shared internal storage.
+    No folder allowlist or extension filter is used.
+    Android/data and Android/obb are skipped because Android commonly
+    blocks access to them for ordinary storage apps on Android 11+.
+    """
 
     if not STORAGE.exists():
-        print(
-            "❌ Android storage not found:",
-            STORAGE
-        )
+        print("❌ Android shared storage not found:", STORAGE)
+        print("Run: termux-setup-storage")
         return []
 
     files = []
 
-    for root_name in sorted(ALLOWED_ROOTS):
+    for current_root, dirs, filenames in os.walk(
+        STORAGE,
+        topdown=True,
+        followlinks=False
+    ):
+        current_path = Path(current_root)
 
-        root = STORAGE / root_name
+        # Do not follow directory symlinks or descend into Android-restricted
+        # app-private folders. Keep hidden folders and files included.
+        kept_dirs = []
+        for dirname in dirs:
+            child = current_path / dirname
+            relative_dir = child.relative_to(STORAGE)
 
-        if not root.exists():
-            continue
+            if child.is_symlink():
+                continue
 
-        print(
-            f"📂 Scanning {root_name}/ ..."
-        )
+            if should_skip(relative_dir):
+                continue
 
-        for current_root, dirs, filenames in os.walk(root):
+            kept_dirs.append(dirname)
 
-            current_path = Path(current_root)
+        dirs[:] = kept_dirs
 
-            # Never descend into hidden directories.
-            dirs[:] = [
-                d for d in dirs
-                if not d.startswith(".")
-            ]
+        for filename in filenames:
+            path = current_path / filename
 
-            for filename in filenames:
-
-                path = current_path / filename
-
-                try:
-
-                    if not path.is_file():
-                        continue
-
-                    if should_skip(path):
-                        continue
-
-                    if not is_allowed_file(path):
-                        continue
-
-                    files.append(path)
-
-                except OSError:
+            try:
+                if path.is_symlink() or not path.is_file():
                     continue
 
-    # Optional extra screenshot folder
-    screenshot_dirs = [
-        STORAGE / "Screenshots",
-        STORAGE / "ScreenRecorder",
-    ]
+                files.append(path)
+            except (OSError, PermissionError):
+                continue
 
-    for root in screenshot_dirs:
-
-        if not root.exists():
-            continue
-
-        print(
-            f"📂 Scanning {root.name}/ ..."
-        )
-
-        for current_root, dirs, filenames in os.walk(root):
-
-            current_path = Path(current_root)
-
-            dirs[:] = [
-                d for d in dirs
-                if not d.startswith(".")
-            ]
-
-            for filename in filenames:
-
-                path = current_path / filename
-
-                try:
-
-                    if (
-                        path.is_file()
-                        and not path.name.startswith(".")
-                        and is_allowed_file(path)
-                    ):
-                        files.append(path)
-
-                except OSError:
-                    continue
-
-    # Remove duplicates while preserving order.
-    unique = []
-    seen = set()
-
-    for path in files:
-
-        key = str(path)
-
-        if key in seen:
-            continue
-
-        seen.add(key)
-        unique.append(path)
-
-    return unique
+    return files
 
 
 # ============================================================
@@ -346,13 +211,6 @@ def upload_file(session, token, path):
         size = path.stat().st_size
 
     except (OSError, ValueError):
-        return False
-
-    if size > MAX_FILE_SIZE:
-        print(
-            "⚠️ Skipping large file:",
-            relative
-        )
         return False
 
     headers = {
