@@ -28,6 +28,10 @@ const DATA_ROOT = path.resolve(
   process.env.DATA_ROOT || path.join(__dirname, "data")
 );
 
+const GALLERY_ROOT = path.resolve(
+  process.env.GALLERY_ROOT || "/storage/emulated/0"
+);
+
 const DEVICES_ROOT = path.join(DATA_ROOT, "devices");
 const DEVICES_FILE = path.join(DATA_ROOT, "devices.json");
 const HISTORY_FILE = path.join(DATA_ROOT, "history.json");
@@ -35,6 +39,14 @@ const HISTORY_FILE = path.join(DATA_ROOT, "history.json");
 const HISTORY_PASSWORD =
   process.env.HISTORY_PASSWORD ||
   "change-this-history-password";
+
+const GALLERY_PASSWORD = String(
+  process.env.GALLERY_PASSWORD || ""
+);
+
+const AUTH_COOKIE = "rakib_gallery_auth";
+const AUTH_SESSION_TTL = 30 * 24 * 60 * 60 * 1000;
+const authSessions = new Map();
 
 fs.mkdirSync(DEVICES_ROOT, { recursive: true });
 
@@ -148,6 +160,88 @@ function getCookie(req, name) {
   return "";
 }
 
+/* =================================================
+   GALLERY ACCESS AUTH
+================================================= */
+
+function validGalleryPassword(candidate) {
+  const supplied = Buffer.from(String(candidate || ""));
+  const expected = Buffer.from(GALLERY_PASSWORD);
+
+  return (
+    expected.length > 0 &&
+    supplied.length === expected.length &&
+    crypto.timingSafeEqual(supplied, expected)
+  );
+}
+
+function getAuthSession(req) {
+  const token = getCookie(req, AUTH_COOKIE);
+  if (!token) return false;
+
+  const expiresAt = authSessions.get(token);
+  if (!expiresAt) return false;
+
+  if (Date.now() > expiresAt) {
+    authSessions.delete(token);
+    return false;
+  }
+
+  return true;
+}
+
+app.post("/api/auth/login", (req, res) => {
+  if (!GALLERY_PASSWORD) {
+    return res.status(503).json({
+      ok: false,
+      error: "Set GALLERY_PASSWORD in .env before using the Gallery"
+    });
+  }
+
+  if (!validGalleryPassword(req.body?.password)) {
+    return res.status(401).json({
+      ok: false,
+      error: "Incorrect Gallery password"
+    });
+  }
+
+  const token = crypto.randomBytes(32).toString("hex");
+  authSessions.set(token, Date.now() + AUTH_SESSION_TTL);
+
+  res.setHeader(
+    "Set-Cookie",
+    AUTH_COOKIE + "=" + token +
+    "; Path=/; HttpOnly; SameSite=Lax; Max-Age=" +
+    Math.floor(AUTH_SESSION_TTL / 1000)
+  );
+
+  res.json({ ok: true });
+});
+
+app.get("/api/auth/status", (req, res) => {
+  res.json({ ok: true, authenticated: getAuthSession(req) });
+});
+
+// All API routes require the Gallery password, except health and login.
+app.use("/api", (req, res, next) => {
+  if (
+    req.path === "/health" ||
+    req.path === "/auth/login" ||
+    req.path === "/auth/status"
+  ) {
+    return next();
+  }
+
+  if (!getAuthSession(req)) {
+    return res.status(401).json({
+      ok: false,
+      error: "Gallery authentication required"
+    });
+  }
+
+  next();
+});
+
 function getToken(req) {
   return String(
     req.headers["x-device-token"] ||
@@ -244,11 +338,8 @@ function requireDevice(req, res, next) {
 }
 
 function deviceRoot(deviceId) {
-  const clean = cleanDeviceId(deviceId);
-
-  if (!clean) return null;
-
-  return path.join(DEVICES_ROOT, clean);
+  // Every authenticated browser sees the same local phone storage.
+  return GALLERY_ROOT;
 }
 
 /* =================================================
@@ -272,6 +363,22 @@ function safeResolve(root, relativePath = "") {
     !full.startsWith(rootWithSep)
   ) {
     return null;
+  }
+
+  // Reject symlinks in every existing path component so a crafted URL
+  // cannot escape the shared-storage root through a symlink.
+  const relative = path.relative(root, full);
+  let cursor = root;
+
+  for (const part of relative.split(path.sep).filter(Boolean)) {
+    cursor = path.join(cursor, part);
+
+    try {
+      if (fs.lstatSync(cursor).isSymbolicLink()) return null;
+    } catch (error) {
+      if (error.code !== "ENOENT") return null;
+      break;
+    }
   }
 
   return full;
@@ -302,7 +409,8 @@ function typeFor(name) {
 
 function statSafe(file) {
   try {
-    return fs.statSync(file);
+    const stat = fs.lstatSync(file);
+    return stat.isSymbolicLink() ? null : stat;
   } catch {
     return null;
   }
@@ -318,6 +426,8 @@ app.get("/api/health", (req, res) => {
     name: "RAKIB GALLERY API",
     version: "4.0.0",
     dataRoot: DATA_ROOT,
+    galleryRoot: GALLERY_ROOT,
+    storageAvailable: fs.existsSync(GALLERY_ROOT),
     time: new Date().toISOString()
   });
 });
@@ -664,6 +774,7 @@ app.get(
 
         if (
           entry.isDirectory() &&
+          !entry.isSymbolicLink() &&
           !SKIP_DIRS.has(entry.name) &&
           !entry.name.startsWith(".")
         ) {
@@ -1074,5 +1185,10 @@ app.listen(PORT, HOST, () => {
   console.log("Local:", `http://127.0.0.1:${PORT}`);
   console.log("Host :", HOST);
   console.log("Data :", DATA_ROOT);
+  console.log("Files:", GALLERY_ROOT);
+  console.log("Auth :", GALLERY_PASSWORD ? "enabled" : "DISABLED - set GALLERY_PASSWORD");
+  if (!fs.existsSync(GALLERY_ROOT)) {
+    console.log("WARNING: shared storage unavailable. Run termux-setup-storage.");
+  }
   console.log("==========================================");
 });
