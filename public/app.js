@@ -673,7 +673,43 @@ clearHistory.addEventListener("click", async () => {
   loadHistory();
 });
 
-ensureDevice()
+async function authenticateGallery() {
+  const status = await fetch("/api/auth/status", {
+    credentials: "same-origin"
+  });
+
+  if (!status.ok) {
+    throw new Error("Could not check Gallery access");
+  }
+
+  const state = await status.json();
+  if (state.authenticated) return true;
+
+  const password = window.prompt("Enter your Rakib Gallery password:");
+  if (password === null) {
+    throw new Error("Gallery login cancelled");
+  }
+
+  const response = await fetch("/api/auth/login", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ password })
+  });
+
+  const data = await response.json().catch(() => ({}));
+
+  if (!response.ok || !data.ok) {
+    throw new Error(data.error || "Gallery login failed");
+  }
+
+  return true;
+}
+
+authenticateGallery()
+  .then(() => ensureDevice())
   .then(() => loadFolder(""))
   .catch(err => {
     content.innerHTML = `
