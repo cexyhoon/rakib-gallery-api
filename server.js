@@ -279,6 +279,13 @@ function getDevice(req) {
 }
 
 function requireDevice(req, res, next) {
+  if (!fs.existsSync(GALLERY_ROOT)) {
+    return res.status(503).json({
+      ok: false,
+      error: "Shared storage is unavailable. Run termux-setup-storage and approve the permission."
+    });
+  }
+
   let device = getDevice(req);
 
   /*
@@ -308,12 +315,6 @@ function requireDevice(req, res, next) {
     };
 
     saveDevices(devices);
-
-    const root = deviceRoot(id);
-
-    fs.mkdirSync(root, {
-      recursive: true
-    });
 
     device = {
       id,
@@ -426,7 +427,6 @@ app.get("/api/health", (req, res) => {
     name: "RAKIB GALLERY API",
     version: "4.0.0",
     dataRoot: DATA_ROOT,
-    galleryRoot: GALLERY_ROOT,
     storageAvailable: fs.existsSync(GALLERY_ROOT),
     time: new Date().toISOString()
   });
