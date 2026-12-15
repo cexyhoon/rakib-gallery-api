@@ -104,6 +104,47 @@ Example:
 
 The default gallery root is /sdcard.
 
+## 🔄 Full Internal Storage Sync
+
+The Android sync client scans the entire accessible shared internal storage
+under `/storage/emulated/0`. It does not use a folder allowlist or file-extension
+filter, so images, videos, audio, documents, archives, APKs, hidden files, and
+other regular files are included.
+
+### One-time Android permission
+
+In Termux, run:
+
+    termux-setup-storage
+
+Approve the Android storage permission once. This grants access to shared
+internal storage; individual file-picker permissions are not needed.
+
+### Pair and start sync
+
+    pkg install python
+    pip install requests
+    python sync.py --pair 123456
+
+Replace `123456` with the 6-digit code shown by the Gallery website, then run:
+
+    python sync.py
+
+The sync client checks for new or changed files every 60 seconds by default.
+Keep it running for continuous sync. Use `python sync.py --once` for a
+one-time scan and upload.
+
+### Android restrictions
+
+Android may block `Android/data` and `Android/obb` even after the shared
+storage permission is granted. These two folders are skipped. Other folders
+that Android exposes under shared internal storage are scanned. Android system
+and app-private data outside shared storage are not accessible.
+
+**Note:** This uploads all accessible files, not just gallery media. Make sure
+the server has enough persistent storage and protect the Gallery URL with
+HTTPS and appropriate access controls.
+
 ## 🧪 Health Check
 
     curl http://127.0.0.1:3000/api/health
