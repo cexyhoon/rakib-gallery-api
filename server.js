@@ -72,12 +72,7 @@ const VIDEO_EXT = new Set([
   "3gp"
 ]);
 
-const SKIP_DIRS = new Set([
-  "node_modules",
-  ".git",
-  ".cache",
-  "cache"
-]);
+const SKIP_DIRS = new Set();
 
 app.use(express.json({ limit: "2mb" }));
 
@@ -647,16 +642,6 @@ app.get(
     const result = [];
 
     for (const entry of entries) {
-      if (
-        entry.isDirectory() &&
-        (
-          entry.name.startsWith(".") ||
-          SKIP_DIRS.has(entry.name)
-        )
-      ) {
-        continue;
-      }
-
       const full = path.join(
         dir,
         entry.name
@@ -774,9 +759,7 @@ app.get(
 
         if (
           entry.isDirectory() &&
-          !entry.isSymbolicLink() &&
-          !SKIP_DIRS.has(entry.name) &&
-          !entry.name.startsWith(".")
+          !entry.isSymbolicLink()
         ) {
           walk(full);
           continue;
